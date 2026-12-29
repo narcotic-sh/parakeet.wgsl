@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { ParakeetTokenizer } from "../../src/model/tokenizer";
 
-function tokenizerJson(): {
+function tokenizerJson(size = 1024): {
   added_tokens: Array<{
     id: number;
     content: string;
@@ -28,7 +28,7 @@ function tokenizerJson(): {
     "!": 4,
     "▁again": 5,
   };
-  for (let id = 6; id < 1024; id += 1) {
+  for (let id = 6; id < size; id += 1) {
     vocab[`piece-${id}`] = id;
   }
   return {
@@ -39,7 +39,7 @@ function tokenizerJson(): {
         special: true,
       },
       {
-        id: 1024,
+        id: size,
         content: "<blank>",
         special: true,
       },
@@ -145,4 +145,13 @@ describe("ParakeetTokenizer", () => {
       "contiguous v2 vocabulary",
     );
   });
+});
+
+it("decodes Swedish pieces and skips only the selected blank", () => {
+  const input = tokenizerJson(8192);
+  expect(() => ParakeetTokenizer.fromJSON(input)).toThrow();
+  const tokenizer = ParakeetTokenizer.fromJSON(input, 8192);
+  expect(tokenizer.decode([1024, 8191, 8192])).toBe("piece-1024piece-8191");
+  expect(tokenizer.vocabularySize).toBe(8193);
+  expect(tokenizer.blankTokenId).toBe(8192);
 });

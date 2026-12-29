@@ -66,6 +66,7 @@ export interface ParakeetWorkerLike {
 
 /** @internal */
 export interface ParakeetLoadOptions extends AudioDecodingRuntimeAssets {
+  readonly pianissimoSv?: true;
   /** FP16 package manifest used on adapters exposing shader-f16. */
   readonly fp16ModelUrl: string | URL;
   /** FP32 package manifest used only on adapters without shader-f16. */
@@ -566,6 +567,7 @@ export class ParakeetTranscriber {
         modelSource,
         reportProgress: options.onLoadProgress !== undefined,
         configuration: {
+          ...(options.pianissimoSv ? { pianissimoSv: true as const } : {}),
           fp16ModelUrl: String(options.fp16ModelUrl),
           fp32ModelUrl: String(options.fp32ModelUrl),
           wasmUrl: String(options.wasmUrl),

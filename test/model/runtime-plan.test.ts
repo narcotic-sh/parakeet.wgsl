@@ -758,6 +758,7 @@ function syntheticRuntimeManifest(
     );
   }
   return {
+    source: { repository: "nvidia/parakeet-tdt-0.6b-v2" },
     format: fp32
       ? PARAKEET_FP32_PACKAGE_FORMAT
       : PARAKEET_FP16_PACKAGE_FORMAT,

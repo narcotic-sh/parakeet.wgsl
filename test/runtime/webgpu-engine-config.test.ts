@@ -498,3 +498,13 @@ describe("raw WebGPU production configuration", () => {
     }
   });
 });
+
+it("never falls back to English on a Swedish request without shader-f16", () => {
+  const config = {
+    pianissimoSv: true,
+    fp16ModelUrl: "sv.json",
+    fp32ModelUrl: "en.json",
+  } as const;
+  expect(selectModelManifestUrl(config, "fp16")).toBe("sv.json");
+  expect(() => selectModelManifestUrl(config, "fp32")).toThrow("shader-f16");
+});

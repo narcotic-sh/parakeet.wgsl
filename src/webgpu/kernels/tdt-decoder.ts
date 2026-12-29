@@ -11,6 +11,7 @@ import {
 const HIDDEN_SIZE = 640;
 const GATE_SIZE = HIDDEN_SIZE * 4;
 const LSTM_INPUT_SIZE = HIDDEN_SIZE * 2;
+type BlankToken = 1024 | 8192;
 const TOKEN_OUTPUTS = 1025;
 const BLANK_TOKEN = 1024;
 const HEAD_STORAGE_OUTPUTS = 1032;
@@ -243,7 +244,10 @@ export class PersistentTdtDecoderKernel {
     });
     const module = device.createShaderModule({
       label: pipelineLabel,
-      code: tdtDecoderWgslForProfile(executionProfile),
+      code: tdtDecoderWgslForProfile(
+        executionProfile,
+        model.manifest.config.blankTokenId,
+      ),
     });
     const compilation = await module.getCompilationInfo();
     const errors = compilation.messages.filter((message) => message.type === "error");
@@ -371,10 +375,11 @@ function requireDecoderWeights(
     executionProfile.precision === "fp16"
       ? "float16"
       : "float32";
+  const { vocabularySize, jointStorageOutputSize } = model.manifest.config;
   const embedding = requireTensor(
     model.tensor("decoder.embedding.weight"),
     weightDtype,
-    [TOKEN_OUTPUTS, HIDDEN_SIZE],
+    [vocabularySize, HIDDEN_SIZE],
     "token-by-channel-row-major",
   );
   const lstm0 = requireTensor(
@@ -398,7 +403,7 @@ function requireDecoderWeights(
   const head = requireTensor(
     model.tensor("joint.head.weight"),
     weightDtype,
-    [HIDDEN_SIZE, HEAD_STORAGE_OUTPUTS],
+    [HIDDEN_SIZE, jointStorageOutputSize],
     "k-by-output-row-major-vec4",
   );
   const tensors = {
@@ -428,7 +433,7 @@ function requireDecoderWeights(
     headBias: requireTensor(
       model.tensor("joint.head.bias"),
       "float32",
-      [HEAD_STORAGE_OUTPUTS],
+      [jointStorageOutputSize],
       "output-channel-padded-vec4",
     ),
   };
@@ -684,9 +689,20 @@ function wgslLstmStore(prefix: string): string {
   return statements.join("\n");
 }
 
-function wgslPairedHeadAccumulatorDeclarations(): string {
+// Every full block holds 256 lanes of four pieces. The two tail vectors
+// contain the blank, five durations and two padding lanes for both models.
+function decoderHead(blank: BlankToken) {
+  return {
+    blank,
+    vectorsPerLane: blank / (WORKGROUP_SIZE * 4),
+    storageOutputs: blank + 8,
+  };
+}
+type DecoderHead = ReturnType<typeof decoderHead>;
+
+function wgslPairedHeadAccumulatorDeclarations(head: DecoderHead): string {
   return Array.from(
-    { length: HEAD_FULL_VECTORS_PER_LANE },
+    { length: head.vectorsPerLane },
     (_, slot) =>
       `  let head_bias${slot} = vec4<f16>(read_weight_f32x4(
     params.head_bias_offset,
@@ -714,13 +730,13 @@ function wgslFp32PairedHeadAccumulatorDeclarations(): string {
     .join("\n");
 }
 
-function wgslPairedHeadAccumulate(): string {
+function wgslPairedHeadAccumulate(head: DecoderHead): string {
   return Array.from(
-    { length: HEAD_FULL_VECTORS_PER_LANE },
+    { length: head.vectorsPerLane },
     (_, slot) =>
       `      let head_weight${slot} = read_weight_vec4_f16(
         params.head_offset,
-        k * ${HEAD_STORAGE_OUTPUTS}u +
+        k * ${head.storageOutputs}u +
           (lane + ${slot * WORKGROUP_SIZE}u) * 4u
       );
       if (!skip_a) {
@@ -770,9 +786,9 @@ function wgslFp32PairedHeadAccumulate(): string {
     .join("\n");
 }
 
-function wgslHeadTokenArgmax(prefix: "a" | "b"): string {
+function wgslHeadTokenArgmax(prefix: "a" | "b", head: DecoderHead): string {
   const statements: string[] = [];
-  for (let slot = 0; slot < HEAD_FULL_VECTORS_PER_LANE; slot += 1) {
+  for (let slot = 0; slot < head.vectorsPerLane; slot += 1) {
     for (let component = 0; component < 4; component += 1) {
       statements.push(`  {
     let output = (lane + ${slot * WORKGROUP_SIZE}u) * 4u + ${component}u;
@@ -792,24 +808,24 @@ function wgslHeadTokenArgmax(prefix: "a" | "b"): string {
   return statements.join("\n");
 }
 
-function wgslHeadArgmaxAndReduce(prefix: "a" | "b"): string {
+function wgslHeadArgmaxAndReduce(prefix: "a" | "b", head: DecoderHead): string {
   const pairSlot = prefix === "a" ? 0 : 1;
   return /* wgsl */ `
   var local_token_value_${prefix} = -3.402823466e+38;
   var local_token_id_${prefix} = 0xffffffffu;
   var local_duration_value_${prefix} = -3.402823466e+38;
   var local_duration_id_${prefix} = 0xffffffffu;
-${wgslHeadTokenArgmax(prefix)}
+${wgslHeadTokenArgmax(prefix, head)}
   if (lane == 0u) {
     let blank_score = sanitize_score(f32(tail_${prefix}[0u]));
     if (choose_better(
       local_token_value_${prefix},
       local_token_id_${prefix},
       blank_score,
-      ${BLANK_TOKEN}u
+      ${head.blank}u
     )) {
       local_token_value_${prefix} = blank_score;
-      local_token_id_${prefix} = ${BLANK_TOKEN}u;
+      local_token_id_${prefix} = ${head.blank}u;
     }
     for (var component = 1u; component < 4u; component += 1u) {
       let duration = component - 1u;
@@ -974,15 +990,15 @@ function wgslFp32HeadTailAndReduce(prefix: "a" | "b"): string {
   );`;
 }
 
-function wgslFp16PairedHeadBody(): string {
-  return `${wgslPairedHeadAccumulatorDeclarations()}
+function wgslFp16PairedHeadBody(head: DecoderHead): string {
+  return `${wgslPairedHeadAccumulatorDeclarations(head)}
   var tail_a = vec4<f16>(-65504.0);
   var tail_b = vec4<f16>(-65504.0);
   if (lane < 2u) {
     let tail_bias = vec4<f16>(
       read_weight_f32x4(
         params.head_bias_offset,
-        (lane + ${HEAD_FULL_VECTORS_PER_LANE * WORKGROUP_SIZE}u) * 4u
+        (lane + ${head.vectorsPerLane * WORKGROUP_SIZE}u) * 4u
       )
     );
     tail_a = tail_bias;
@@ -1009,12 +1025,12 @@ function wgslFp16PairedHeadBody(): string {
     let skip_b = zero_skip_safe_b && input_b_bits == 0u;
     // These shared inputs make the outer branch workgroup-uniform for each k.
     if (!skip_a || !skip_b) {
-${wgslPairedHeadAccumulate()}
+${wgslPairedHeadAccumulate(head)}
       if (lane < 2u) {
         let tail_weight = read_weight_vec4_f16(
           params.head_offset,
-          k * ${HEAD_STORAGE_OUTPUTS}u +
-            (lane + ${HEAD_FULL_VECTORS_PER_LANE * WORKGROUP_SIZE}u) * 4u
+          k * ${head.storageOutputs}u +
+            (lane + ${head.vectorsPerLane * WORKGROUP_SIZE}u) * 4u
         );
         if (!skip_a) {
           tail_a = fma(vec4<f16>(f16(input_a)), tail_weight, tail_a);
@@ -1026,8 +1042,8 @@ ${wgslPairedHeadAccumulate()}
     }
   }
 
-${wgslHeadArgmaxAndReduce("a")}
-${wgslHeadArgmaxAndReduce("b")}`;
+${wgslHeadArgmaxAndReduce("a", head)}
+${wgslHeadArgmaxAndReduce("b", head)}`;
 }
 
 function wgslFp32PairedHeadBody(): string {
@@ -1142,19 +1158,20 @@ export function tdtDecoderFp32Wgsl(): string {
 export function tdtDecoderWgslForProfile(
   executionProfile: ParakeetExecutionProfile =
     PARAKEET_FP16_EXECUTION_PROFILE,
+  blank: BlankToken = BLANK_TOKEN,
 ): string {
-  if (executionProfile.kernelBackend === "portable") {
-    return executionProfile.precision === "fp16"
-      ? portableTdtDecoderWgsl("fp16")
-      : portableTdtDecoderWgsl("fp32");
+  if (blank !== BLANK_TOKEN && executionProfile.precision !== "fp16") {
+    throw new Error("Pianissimo SV requires FP16");
   }
-  return executionProfile.precision === "fp16"
-    ? tdtDecoderWgsl()
-    : tdtDecoderFp32Wgsl();
+  const source = tdtDecoderWgslForPrecision(executionProfile.precision, blank);
+  return executionProfile.kernelBackend === "portable"
+    ? portableTdtDecoderWgsl(source)
+    : source;
 }
 
 function tdtDecoderWgslForPrecision(
   precision: ParakeetExecutionProfile["precision"],
+  blank: BlankToken = BLANK_TOKEN,
 ): string {
   const scalarEnable =
     precision === "fp16" ? "enable f16;" : "";
@@ -1180,7 +1197,7 @@ function tdtDecoderWgslForPrecision(
       : wgslFp32LstmAccumulate;
   const pairedHeadBody =
     precision === "fp16"
-      ? wgslFp16PairedHeadBody()
+      ? wgslFp16PairedHeadBody(decoderHead(blank))
       : wgslFp32PairedHeadBody();
   const readScalarWeight =
     precision === "fp16"
@@ -1751,7 +1768,7 @@ fn main(
       emitted_nonblank_b = 0u;
       if (active_a) {
         let emission_time = decode_time_a;
-        if (best_token_a != ${BLANK_TOKEN}u) {
+        if (best_token_a != ${blank}u) {
           emitted_nonblank_a = 1u;
           if (output_count_a < params.max_tokens) {
             let output = sequence_a * params.max_tokens + output_count_a;
@@ -1768,7 +1785,7 @@ fn main(
           decode_time_a += best_duration_a;
           symbols_at_time_a = 0u;
         } else if (
-          best_token_a == ${BLANK_TOKEN}u ||
+          best_token_a == ${blank}u ||
           symbols_at_time_a >= 10u
         ) {
           decode_time_a += 1u;
@@ -1777,7 +1794,7 @@ fn main(
       }
       if (active_b) {
         let emission_time = decode_time_b;
-        if (best_token_b != ${BLANK_TOKEN}u) {
+        if (best_token_b != ${blank}u) {
           emitted_nonblank_b = 1u;
           if (output_count_b < params.max_tokens) {
             let output = sequence_b * params.max_tokens + output_count_b;
@@ -1794,7 +1811,7 @@ fn main(
           decode_time_b += best_duration_b;
           symbols_at_time_b = 0u;
         } else if (
-          best_token_b == ${BLANK_TOKEN}u ||
+          best_token_b == ${blank}u ||
           symbols_at_time_b >= 10u
         ) {
           decode_time_b += 1u;
@@ -1923,7 +1940,7 @@ fn main(
         emitted_nonblank_a = 0u;
         emitted_nonblank_b = 0u;
         if (flush_active_a) {
-          if (best_token_a == ${BLANK_TOKEN}u) {
+          if (best_token_a == ${blank}u) {
             flush_blanks_a += 1u;
           } else {
             flush_blanks_a = 0u;
@@ -1946,7 +1963,7 @@ fn main(
           symbols_at_time_a += 1u;
         }
         if (flush_active_b) {
-          if (best_token_b == ${BLANK_TOKEN}u) {
+          if (best_token_b == ${blank}u) {
             flush_blanks_b += 1u;
           } else {
             flush_blanks_b = 0u;
@@ -2006,11 +2023,8 @@ fn main(
  * Keeping this as a post-generation specialization leaves
  * both established subgroup shader strings byte-for-byte unchanged.
  */
-function portableTdtDecoderWgsl(
-  precision: ParakeetExecutionProfile["precision"],
-): string {
-  let result =
-    precision === "fp16" ? tdtDecoderWgsl() : tdtDecoderFp32Wgsl();
+function portableTdtDecoderWgsl(source: string): string {
+  let result = source;
   result = replacePortableRequired(result, "enable subgroups;\n", "");
   for (const declaration of [
     "token_values: array<f32",

@@ -53,6 +53,8 @@ export const DEFAULT_MODEL_URLS: Readonly<ParakeetModelUrls> = Object.freeze({
 });
 
 export interface CreateTranscriberOptions {
+  /** Swedish Pianissimo requires shader-f16 and an explicit FP16 manifest URL. */
+  readonly model?: "parakeet-v2" | "pianissimo-sv";
   /** Override one or both canonical package locations for self-hosting. */
   readonly modelUrls?: Partial<ParakeetModelUrls>;
   /** Model-load events from the first initialization that needs the model. */
@@ -112,6 +114,9 @@ export interface ModelCacheInfo {
 export function createTranscriber(
   options: CreateTranscriberOptions = {},
 ): ParakeetTranscriber {
+  if (options.model === "pianissimo-sv" && !options.modelUrls?.fp16) {
+    throw new TypeError("Pianissimo SV requires modelUrls.fp16");
+  }
   const fp16ModelUrl = normalizeUrl(
     options.modelUrls?.fp16 ?? DEFAULT_MODEL_URLS.fp16,
     "FP16 model manifest",
@@ -126,6 +131,7 @@ export function createTranscriber(
     "Parakeet FBank Wasm",
   );
   const loadOptions = {
+    ...(options.model === "pianissimo-sv" ? { pianissimoSv: true as const } : {}),
     fp16ModelUrl,
     fp32ModelUrl,
     wasmUrl,

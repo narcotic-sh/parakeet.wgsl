@@ -381,7 +381,7 @@ describe("persistent TDT decoder arithmetic", () => {
       'executionProfile.precision === "fp16"\n      ? "float16"\n      : "float32"',
     );
     expect(dispatchSource).toContain(
-      "code: tdtDecoderWgslForProfile(executionProfile)",
+      "model.manifest.config.blankTokenId",
     );
     expect(dispatchSource).toContain(
       "const buffer = arena.bufferFor(slices[0]);",
@@ -700,6 +700,9 @@ function fp32DecoderModel(
   );
   return {
     precision: "fp32",
+    manifest: {
+      config: { vocabularySize: 1025, blankTokenId: 1024, jointStorageOutputSize: 1032 },
+    },
     tensor(name: string) {
       const tensor = tensors.get(name);
       if (tensor === undefined) {
@@ -761,3 +764,16 @@ function fp32DecoderDescriptor(): {
     maxTokens: 4,
   };
 }
+
+it("generates all eight Swedish token blocks and the duration tail", () => {
+  for (const profile of [undefined, PARAKEET_FP16_PORTABLE_EXECUTION_PROFILE]) {
+    const source = tdtDecoderWgslForProfile(profile, 8192);
+    expect(source).toContain("let head_bias7 =");
+    expect(source).not.toContain("let head_bias8 =");
+    expect(source).toContain("k * 8200u +");
+    expect(source).toContain("best_token_a != 8192u");
+    expect(source).toContain("(lane + 2048u) * 4u");
+  }
+  expect(() => tdtDecoderWgslForProfile(PARAKEET_FP32_EXECUTION_PROFILE, 8192))
+    .toThrow("FP16");
+});
