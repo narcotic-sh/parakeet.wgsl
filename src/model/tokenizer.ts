@@ -15,28 +15,27 @@ interface BpeModelJson {
   readonly vocab: Record<string, number>;
 }
 
-const V2_MODEL_VOCABULARY_SIZE = 1024;
-const V2_UNK_TOKEN_ID = 0;
-const V2_BLANK_TOKEN_ID = 1024;
+const UNK_TOKEN_ID = 0;
 
 /**
- * Decode-only implementation of NVIDIA's official tokenizer.json.
+ * Decode-only implementation for the pinned TDT tokenizers.
  *
  * BPE merges are needed to encode text, not to decode model token IDs. Decoding
- * is exactly an ID-to-piece lookup followed by the fixed v2 Metaspace decoder.
+ * is exactly an ID-to-piece lookup followed by the fixed Metaspace decoder.
  */
 export class ParakeetTokenizer {
   readonly vocabularySize: number;
-  readonly blankTokenId: number = V2_BLANK_TOKEN_ID;
+  readonly blankTokenId: number;
 
   readonly #pieces: readonly string[];
 
   private constructor(pieces: readonly string[]) {
     this.#pieces = pieces;
     this.vocabularySize = pieces.length;
+    this.blankTokenId = pieces.length - 1;
   }
 
-  static fromJSON(value: unknown): ParakeetTokenizer {
+  static fromJSON(value: unknown, blankId: 1024 | 8192 = 1024): ParakeetTokenizer {
     const root = requireRecord(value, "tokenizer");
     if (!Array.isArray(root.added_tokens)) {
       throw new TypeError("tokenizer.added_tokens must be an array");
@@ -49,20 +48,21 @@ export class ParakeetTokenizer {
     const model = parseModel(json.model);
     parseDecoder(json.decoder);
 
+    const vocabulary = blankId === 1024 ? "v2" : "Swedish";
     const pieces: (string | undefined)[] = [];
     for (const [piece, idValue] of Object.entries(model.vocab)) {
       const id = requireTokenId(idValue, `vocab entry ${JSON.stringify(piece)}`);
       assignPiece(pieces, id, piece, "model vocabulary");
     }
     if (
-      Object.keys(model.vocab).length !== V2_MODEL_VOCABULARY_SIZE ||
-      pieces.length !== V2_MODEL_VOCABULARY_SIZE ||
+      Object.keys(model.vocab).length !== blankId ||
+      pieces.length !== blankId ||
       pieces.filter((piece) => piece !== undefined).length !==
-        V2_MODEL_VOCABULARY_SIZE ||
-      pieces[V2_UNK_TOKEN_ID] !== "<unk>"
+        blankId ||
+      pieces[UNK_TOKEN_ID] !== "<unk>"
     ) {
       throw new TypeError(
-        "tokenizer.model.vocab must contain the fixed contiguous v2 vocabulary",
+        `tokenizer.model.vocab must contain the fixed contiguous ${vocabulary} vocabulary`,
       );
     }
 
@@ -71,20 +71,20 @@ export class ParakeetTokenizer {
       addedTokens.length !== 2 ||
       !hasFixedAddedToken(
         addedTokens,
-        V2_UNK_TOKEN_ID,
+        UNK_TOKEN_ID,
         "<unk>",
       ) ||
       !hasFixedAddedToken(
         addedTokens,
-        V2_BLANK_TOKEN_ID,
+        blankId,
         "<blank>",
       )
     ) {
       throw new TypeError(
-        "tokenizer.added_tokens must contain only fixed v2 <unk> and <blank>",
+        `tokenizer.added_tokens must contain only fixed ${vocabulary} <unk> and <blank>`,
       );
     }
-    assignPiece(pieces, V2_BLANK_TOKEN_ID, "<blank>", "added token");
+    assignPiece(pieces, blankId, "<blank>", "added token");
 
     return new ParakeetTokenizer(
       Array.from({ length: pieces.length }, (_, id) => {
@@ -114,7 +114,7 @@ export class ParakeetTokenizer {
 
     for (const id of tokenIds) {
       requireTokenId(id, "token ID");
-      if (id === V2_UNK_TOKEN_ID || id === V2_BLANK_TOKEN_ID) continue;
+      if (id === UNK_TOKEN_ID || id === this.blankTokenId) continue;
       rawPieces.push(this.#pieceForId(id));
     }
 

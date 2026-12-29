@@ -4,6 +4,7 @@ import type {
   ParakeetTensorRecord,
 } from "./manifest";
 import {
+  PIANISSIMO_SV,
   parakeetManifestPrecision,
 } from "./manifest";
 
@@ -344,6 +345,15 @@ function runtimePackageContract(
 ): RuntimePackageContract {
   const precision = parakeetManifestPrecision(manifest);
   if (precision === "fp16") {
+    if (manifest.source.repository === PIANISSIMO_SV.source.repository) {
+      const extra = PIANISSIMO_SV.decoderShardBytes - FP16_RUNTIME_PACKAGE_CONTRACT.decoderShardBytes;
+      return {
+        ...FP16_RUNTIME_PACKAGE_CONTRACT,
+        decoderShardBytes: PIANISSIMO_SV.decoderShardBytes,
+        packedDownloadBytes: FP16_PACKED_DOWNLOAD_BYTES + extra,
+        retainedRuntimeBytes: FP16_RETAINED_RUNTIME_BYTES + extra,
+      };
+    }
     return FP16_RUNTIME_PACKAGE_CONTRACT;
   }
   return FP32_RUNTIME_PACKAGE_CONTRACT;

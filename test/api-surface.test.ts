@@ -214,3 +214,23 @@ class SilentWorker {
       | ((event: ErrorEvent) => void),
   ): void {}
 }
+
+it("requires a Swedish manifest and selects it for the dedicated worker", async () => {
+  expect(() => createTranscriber({ model: "pianissimo-sv" })).toThrow("fp16");
+  const worker = new SilentWorker();
+  const transcriber = createTranscriber({
+    model: "pianissimo-sv",
+    modelUrls: { fp16: "https://example.com/sv/manifest.json" },
+    workerFactory: () => worker as unknown as Worker,
+  });
+  const pending = transcriber.loadCachedModel();
+  expect(worker.messages[0]).toMatchObject({
+    type: "initialize",
+    configuration: {
+      pianissimoSv: true,
+      fp16ModelUrl: "https://example.com/sv/manifest.json",
+    },
+  });
+  transcriber.dispose();
+  await expect(pending).rejects.toThrow();
+});

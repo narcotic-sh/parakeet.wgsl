@@ -37,6 +37,38 @@ export const PARAKEET_SOURCE_WEIGHTS_BYTE_LENGTH = 2_471_920_514;
 export const PARAKEET_SOURCE_WEIGHTS_SHA256 =
   "fb1cbe2765fb80c02c0f874b6ea2c2bd24048c3618c092584fd086c6366e48a9";
 
+// The Swedish export uses the v2 encoder and packing, with a larger TDT head.
+const MLX_WEIGHTS = {
+  name: "model.safetensors",
+  byteLength: 1_254_184_447,
+  sha256: "4869f5b09d60ffa38534d5bac737b8b419c841fbf432bd4d578426c3a4303a40",
+} as const;
+
+export const PIANISSIMO_SV = {
+  source: {
+    repository: "KlangAI/pianissimo-sv-mlx",
+    revision: "e4c01160a59e3a869ac2af8a55cb2728891da39f",
+    archive: MLX_WEIGHTS,
+    weights: MLX_WEIGHTS,
+    license: "CC-BY-4.0",
+  },
+  manifest: {
+    byteLength: 176_373,
+    sha256: "5e7cab2603fceabfef7e33c30362eb35f50ae715fbe7bd4d5a4260d9563c7912",
+  },
+  bundle: {
+    byteLength: 423_729_648,
+    sha256: "2a79265b88073546a813d873db6f6b283f6f732926a91b1fd556db4f05a25719",
+  },
+  head: {
+    vocabularySize: 8193,
+    blankTokenId: 8192,
+    jointOutputSize: 8198,
+    jointStorageOutputSize: 8200,
+  },
+  decoderShardBytes: 35_377_920,
+} as const;
+
 export type ParakeetModelPrecision = "fp16" | "fp32";
 
 export interface ParakeetTensorRecord {
@@ -75,10 +107,10 @@ interface ParakeetCommonModelConfig {
   readonly convolutionKernelSize: 9;
   readonly decoderHiddenSize: 640;
   readonly decoderLayers: 2;
-  readonly vocabularySize: 1025;
-  readonly blankTokenId: 1024;
-  readonly jointOutputSize: 1030;
-  readonly jointStorageOutputSize: 1032;
+  readonly vocabularySize: 1025 | typeof PIANISSIMO_SV.head.vocabularySize;
+  readonly blankTokenId: 1024 | typeof PIANISSIMO_SV.head.blankTokenId;
+  readonly jointOutputSize: 1030 | typeof PIANISSIMO_SV.head.jointOutputSize;
+  readonly jointStorageOutputSize: 1032 | typeof PIANISSIMO_SV.head.jointStorageOutputSize;
   readonly durations: readonly [0, 1, 2, 3, 4];
   readonly maxSymbolsPerStep: 10;
 }
@@ -98,7 +130,7 @@ export interface ParakeetFp32ModelConfig
 }
 
 interface ParakeetManifestBase {
-  readonly source: {
+  readonly source: typeof PIANISSIMO_SV.source | {
     readonly repository: "nvidia/parakeet-tdt-0.6b-v2";
     readonly revision: typeof PARAKEET_SOURCE_REVISION;
     readonly archive: {
@@ -147,7 +179,10 @@ export function parakeetManifestSha256(
     : PARAKEET_FP32_MANIFEST_SHA256;
 }
 
-export function parseParakeetManifest(value: unknown): ParakeetManifest {
+export function parseParakeetManifest(
+  value: unknown,
+  pianissimoSv = false,
+): ParakeetManifest {
   if (
     !isObject(value) ||
     (
@@ -164,21 +199,29 @@ export function parseParakeetManifest(value: unknown): ParakeetManifest {
     value.format === PARAKEET_FP16_PACKAGE_FORMAT
       ? PARAKEET_FP16_ENCODER_WEIGHT_FORMAT
       : PARAKEET_FP32_ENCODER_WEIGHT_FORMAT;
+  const source = value.source;
+  const expected = pianissimoSv ? PIANISSIMO_SV.source : {
+    repository: "nvidia/parakeet-tdt-0.6b-v2",
+    revision: PARAKEET_SOURCE_REVISION,
+    archive: {
+      name: PARAKEET_SOURCE_ARCHIVE_NAME,
+      byteLength: PARAKEET_SOURCE_ARCHIVE_BYTE_LENGTH,
+      sha256: PARAKEET_SOURCE_ARCHIVE_SHA256,
+    },
+    weights: {
+      name: PARAKEET_SOURCE_WEIGHTS_NAME,
+      byteLength: PARAKEET_SOURCE_WEIGHTS_BYTE_LENGTH,
+      sha256: PARAKEET_SOURCE_WEIGHTS_SHA256,
+    },
+  };
   if (
-    !isObject(value.source) ||
-    value.source.repository !== "nvidia/parakeet-tdt-0.6b-v2" ||
-    value.source.revision !== PARAKEET_SOURCE_REVISION ||
-    !isObject(value.source.archive) ||
-    value.source.archive.name !== PARAKEET_SOURCE_ARCHIVE_NAME ||
-    value.source.archive.byteLength !==
-      PARAKEET_SOURCE_ARCHIVE_BYTE_LENGTH ||
-    value.source.archive.sha256 !== PARAKEET_SOURCE_ARCHIVE_SHA256 ||
-    !isObject(value.source.weights) ||
-    value.source.weights.name !== PARAKEET_SOURCE_WEIGHTS_NAME ||
-    value.source.weights.byteLength !==
-      PARAKEET_SOURCE_WEIGHTS_BYTE_LENGTH ||
-    value.source.weights.sha256 !== PARAKEET_SOURCE_WEIGHTS_SHA256 ||
-    value.source.license !== "CC-BY-4.0"
+    (pianissimoSv && value.format !== PARAKEET_FP16_PACKAGE_FORMAT) ||
+    !isObject(source) ||
+    source.repository !== expected.repository ||
+    source.revision !== expected.revision ||
+    source.license !== "CC-BY-4.0" ||
+    !matchesFile(source.archive, expected.archive) ||
+    !matchesFile(source.weights, expected.weights)
   ) {
     throw new Error("Invalid Parakeet source metadata");
   }
@@ -186,6 +229,7 @@ export function parseParakeetManifest(value: unknown): ParakeetManifest {
   requireFixedConfig(
     value.config,
     expectedEncoderWeightFormat,
+    pianissimoSv,
   );
   if (!Array.isArray(value.files) || !isObject(value.tensors)) {
     throw new Error("Invalid Parakeet package tables");
@@ -228,11 +272,17 @@ export function parseParakeetManifest(value: unknown): ParakeetManifest {
   return value as unknown as ParakeetManifest;
 }
 
+function matchesFile(value: unknown, expected: ParakeetFileRecord): boolean {
+  return isObject(value) && value.name === expected.name &&
+    value.byteLength === expected.byteLength && value.sha256 === expected.sha256;
+}
+
 function requireFixedConfig(
   config: Record<string, unknown>,
   expectedEncoderWeightFormat:
     | typeof PARAKEET_FP16_ENCODER_WEIGHT_FORMAT
     | typeof PARAKEET_FP32_ENCODER_WEIGHT_FORMAT,
+  pianissimoSv: boolean,
 ): void {
   const fixed: Readonly<Record<string, number>> = {
     sampleRate: 16000,
@@ -254,10 +304,12 @@ function requireFixedConfig(
     convolutionKernelSize: 9,
     decoderHiddenSize: 640,
     decoderLayers: 2,
-    vocabularySize: 1025,
-    blankTokenId: 1024,
-    jointOutputSize: 1030,
-    jointStorageOutputSize: 1032,
+    ...(pianissimoSv ? PIANISSIMO_SV.head : {
+      vocabularySize: 1025,
+      blankTokenId: 1024,
+      jointOutputSize: 1030,
+      jointStorageOutputSize: 1032,
+    }),
     maxSymbolsPerStep: 10,
   };
   for (const [name, expected] of Object.entries(fixed)) {

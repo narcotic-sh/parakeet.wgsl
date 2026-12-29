@@ -78,6 +78,35 @@ The repository also includes a complete
 consumes the built package through the same boundary as an external
 application.
 
+## Swedish transcription with Pianissimo
+
+For [KlangAI Pianissimo SV](https://huggingface.co/KlangAI/pianissimo-sv), select
+the model explicitly and supply the FP16 package URL. The default remains
+English Parakeet TDT v2. Swedish requires a WebGPU adapter with `shader-f16`.
+
+```js
+import { createTranscriber } from "parakeet.wgsl";
+
+const transcriber = createTranscriber({
+  model: "pianissimo-sv",
+  modelUrls: {
+    fp16: "https://huggingface.co/PierreMesure/pianissimo-sv-wgsl/resolve/86d5ffffe181629bd84e22740485c59ad49ba0e5/manifest.json",
+  },
+});
+try {
+  const { text } = await transcriber.transcribe(file);
+  console.log(text);
+} finally {
+  transcriber.dispose();
+}
+```
+
+The [community conversion](https://huggingface.co/PierreMesure/pianissimo-sv-wgsl)
+of KlangAI's BF16 checkpoint uses the same 5/6-bit encoder palettes and a larger
+8,192-piece vocabulary. The 424 MB package is licensed under CC BY 4.0.
+For self-hosting, mirror the complete directory and keep the manifest and files
+byte-identical. The runtime verifies both the manifest and the individual assets.
+
 ## Audio support
 
 `transcribe()` accepts an audio `File` or `Blob`. Its canonical input format is

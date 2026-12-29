@@ -203,6 +203,7 @@ export interface ModelLoadProgress {
 export type ModelLoadSource = "cache-only" | "cache-or-network";
 
 export interface WorkerLoadConfiguration {
+  readonly pianissimoSv?: true;
   /** FP16 package manifest selected when shader-f16 is available. */
   readonly fp16ModelUrl: string;
   /** FP32 package manifest selected only when shader-f16 is unavailable. */
@@ -361,10 +362,13 @@ export function isParakeetClientMessage(
         isModelLoadSource(value.modelSource) &&
         isRecord(value.configuration) &&
         hasOnlyKeys(value.configuration, [
+          "pianissimoSv",
           "fp16ModelUrl",
           "fp32ModelUrl",
           "wasmUrl",
         ]) &&
+        (value.configuration.pianissimoSv === undefined ||
+          value.configuration.pianissimoSv === true) &&
         typeof value.configuration.fp16ModelUrl === "string" &&
         typeof value.configuration.fp32ModelUrl === "string" &&
         typeof value.configuration.wasmUrl === "string"

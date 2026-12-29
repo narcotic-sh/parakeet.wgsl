@@ -2,6 +2,7 @@
 
 import { IncrementalSha256 } from "./sha256";
 import {
+  PIANISSIMO_SV,
   parakeetManifestSha256,
   parakeetManifestPrecision,
   parseParakeetManifest,
@@ -40,6 +41,7 @@ interface ParakeetPackageLoadOptions {
    * the exact generated manifest digest before any model shard is requested.
    */
   readonly expectedPrecision: ParakeetModelPrecision;
+  readonly pianissimoSv?: boolean;
 }
 
 export interface GpuTensor {
@@ -130,9 +132,9 @@ export class ParakeetGpuPackage {
     const manifestSha256 = new IncrementalSha256()
       .update(manifestBytes)
       .digestHex();
-    const expectedManifestSha256 = parakeetManifestSha256(
-      options.expectedPrecision,
-    );
+    const expectedManifestSha256 = options.pianissimoSv
+      ? PIANISSIMO_SV.manifest.sha256
+      : parakeetManifestSha256(options.expectedPrecision);
     if (manifestSha256 !== expectedManifestSha256) {
       throw new Error(
         `Selected ${options.expectedPrecision} model manifest SHA-256 ` +
@@ -141,6 +143,7 @@ export class ParakeetGpuPackage {
     }
     const manifest = parseParakeetManifest(
       JSON.parse(new TextDecoder().decode(manifestBytes)) as unknown,
+      options.pianissimoSv,
     );
     const precision = parakeetManifestPrecision(manifest);
     if (precision !== options.expectedPrecision) {

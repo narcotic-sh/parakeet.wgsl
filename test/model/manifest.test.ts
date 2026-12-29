@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  PIANISSIMO_SV,
   parakeetManifestSha256,
   parakeetManifestPrecision,
   PARAKEET_FP16_ENCODER_WEIGHT_FORMAT,
@@ -259,4 +260,16 @@ describe("Parakeet fixed package contract", () => {
       }
     }
   });
+});
+
+it("keeps the Swedish FP16 package separate from the default v2 contract", () => {
+  const manifest = baseManifest();
+  expect(() => parseParakeetManifest(manifest, true)).toThrow();
+  manifest.source = PIANISSIMO_SV.source;
+  expect(() => parseParakeetManifest(manifest, true)).toThrow();
+  Object.assign(manifest.config as object, PIANISSIMO_SV.head);
+  expect(parseParakeetManifest(manifest, true).config.blankTokenId).toBe(8192);
+  expect(() => parseParakeetManifest(manifest)).toThrow();
+  manifest.format = PARAKEET_FP32_PACKAGE_FORMAT;
+  expect(() => parseParakeetManifest(manifest, true)).toThrow();
 });

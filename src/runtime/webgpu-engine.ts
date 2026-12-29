@@ -8,6 +8,7 @@ import {
 } from "../audio/fbank-wasm";
 import { ParakeetGpuPackage } from "../model/package";
 import {
+  PIANISSIMO_SV,
   PARAKEET_FP16_COS_BUNDLE,
   PARAKEET_FP16_MANIFEST_SHA256,
   PARAKEET_FP32_COS_BUNDLE,
@@ -116,11 +117,15 @@ if (INFERENCE_BATCH_SIZE > PARAKEET_FBANK_MAX_BATCH) {
 
 export function selectModelManifestUrl(
   configuration: {
+    readonly pianissimoSv?: true;
     readonly fp16ModelUrl: string;
     readonly fp32ModelUrl: string;
   },
   precision: ParakeetModelPrecision,
 ): string {
+  if (configuration.pianissimoSv && precision !== "fp16") {
+    throw new Error("Pianissimo SV requires WebGPU shader-f16");
+  }
   return precision === "fp16"
     ? configuration.fp16ModelUrl
     : configuration.fp32ModelUrl;
@@ -1120,6 +1125,7 @@ export const createRawWebGpuParakeetEngine: ParakeetInferenceEngineFactory =
         modelUrl,
         webgpu.executionProfile.precision,
         context,
+        configuration.pianissimoSv,
       );
       if (context.modelSource === "cache-only") {
         // A cold visit proves the selected runtime inventory is present before
@@ -1129,7 +1135,10 @@ export const createRawWebGpuParakeetEngine: ParakeetInferenceEngineFactory =
       if (fbank === undefined) {
         throw new Error("Parakeet FBank Wasm was not initialized");
       }
-      const tokenizer = ParakeetTokenizer.fromJSON(model.tokenizer);
+      const tokenizer = ParakeetTokenizer.fromJSON(
+        model.tokenizer,
+        model.manifest.config.blankTokenId,
+      );
       validateTokenizerModelContract(tokenizer, model.manifest.config);
 
       reportProgress?.({ phase: "pipelines", fraction: 0 });
@@ -1179,14 +1188,18 @@ async function loadSelectedModelPackage(
   manifestUrl: string,
   precision: ParakeetModelPrecision,
   context: Parameters<ParakeetInferenceEngineFactory>[1],
+  pianissimoSv = false,
 ): Promise<ParakeetGpuPackage> {
   let activeFetch: typeof fetch | undefined;
   const cache = new ModelCacheSession(
-    selectedManifestAsset(manifestUrl, precision),
+    pianissimoSv
+      ? { url: manifestUrl, ...PIANISSIMO_SV.manifest }
+      : selectedManifestAsset(manifestUrl, precision),
     {
       cacheOnly: context.modelSource === "cache-only",
-      crossOriginStorageBundle:
-        precision === "fp16"
+      crossOriginStorageBundle: pianissimoSv
+        ? PIANISSIMO_SV.bundle
+        : precision === "fp16"
           ? PARAKEET_FP16_COS_BUNDLE
           : PARAKEET_FP32_COS_BUNDLE,
       fetch: (input, init) => {
@@ -1204,6 +1217,7 @@ async function loadSelectedModelPackage(
         activeFetch = attempt.fetch;
         return await ParakeetGpuPackage.load(device, manifestUrl, {
           expectedPrecision: precision,
+          pianissimoSv,
           fetch: cache.fetch,
           ...(context.signal === undefined
             ? {}
